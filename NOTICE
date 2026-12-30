@@ -1,0 +1,2 @@
+Parts of src/tray.rs (finding the tray on a picture of the bar) and src/bar.rs (keeping a window just above the bar) come from
+Rusty lyrics by Mindus1, part of WinRust: https://github.com/HuhDept/WinRust (MIT OR Apache-2.0).

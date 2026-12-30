@@ -1,0 +1,9 @@
+name = "Core Meter"
+description = "A bar for each CPU core, plus CPU, RAM, GPU, VRAM and disk in percent on the taskbar. Pick what it shows, the monitor and the side."
+category = "Tools"
+version = "1.0.0"
+download = "https://github.com/artor410/winrust-core-meter/releases/download/v1.0.0/core-meter.zip"
+sha256 = "559a9f0151615a74e2e226b9cbfd84849c3b5523c80342b39ef486c53c74dbb8"
+icon = "store/icon.png"
+screenshots = ["store/default.png", "store/all.png", "store/simple.png"]
+permissions = ["registry-hkcu"]

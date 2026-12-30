@@ -1,0 +1,210 @@
+//! The right-click menu, and starting with Windows.
+use crate::settings::{self, Cores, Monitors, Settings};
+use crate::{bar, disk, gpu};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::w;
+
+const RUN: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const NAME: *const u16 = w!("WinRust Core Meter");
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+pub fn autostart() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
+}
+
+pub fn set_autostart(on: bool) {
+    unsafe {
+        if !on {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+        } else if let Ok(exe) = std::env::current_exe() {
+            let v = wide(&format!("\"{}\"", exe.display()));
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ, v.as_ptr().cast(), v.len() as u32 * 2);
+        }
+    }
+}
+
+/// Menus follow the dark mode of Windows. The function has no name, only a number, since Windows 10 1903.
+pub fn follow_dark_mode() {
+    unsafe {
+        let f = GetProcAddress(LoadLibraryW(w!("uxtheme.dll")), 135 as _);
+        if let Some(f) = f { std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(i32) -> i32>(f)(1); }
+    }
+}
+
+/// What a click on a row does.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Set(&'static str, String),
+    Autostart,
+    File,
+    Exit,
+}
+
+enum Row {
+    Pick(String, bool, Act), // its text, and whether it has a tick
+    Sub(&'static str, Vec<Row>),
+    Line,
+}
+
+fn set(text: impl Into<String>, on: bool, key: &'static str, word: impl Into<String>) -> Row {
+    Row::Pick(text.into(), on, Act::Set(key, word.into()))
+}
+
+fn switch(text: &str, on: bool, key: &'static str) -> Row {
+    set(text, on, key, if on { "off" } else { "on" })
+}
+
+/// The menu. `others` is how many other bars there are, `drives` have the numbers of their disks.
+fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char, Option<u32>)], auto: bool) -> Vec<Row> {
+    let t = |en: &'static str, pt_text: &'static str| if pt { pt_text } else { en };
+    let mut monitors = vec![
+        set(t("Primary", "Principal"), s.monitors == Monitors::These(1), "monitors", "primary"),
+        set(t("Others", "Os outros"), s.monitors == Monitors::Others, "monitors", "others"),
+        set(t("All", "Todos"), s.monitors == Monitors::All, "monitors", "all"),
+    ];
+    if others > 1 {
+        monitors.push(Row::Line);
+        monitors.extend((2..others + 2).map(|n| set(format!("Monitor {n}"), s.monitors == Monitors::These(1 << (n - 1)), "monitors", n.to_string())));
+    }
+    let mut out = vec![
+        Row::Sub(t("Cores", "Núcleos"), vec![
+            set(t("Automatic", "Automático"), s.cores == Cores::Auto, "cores", "auto"),
+            set(t("A bar for each core", "Uma barra por núcleo"), s.cores == Cores::Each, "cores", "each"),
+            set(t("Simple: one bar", "Simplificado: uma barra"), s.cores == Cores::One, "cores", "one"),
+            set(t("None", "Nenhuma"), s.cores == Cores::Off, "cores", "off"),
+        ]),
+        switch("CPU", s.cpu, "cpu"),
+        switch("RAM", s.ram, "ram"),
+        switch("GPU", s.gpu, "gpu"),
+        switch("VRAM", s.vram, "vram"),
+        switch(t("Disk", "Disco"), s.disk, "disk"),
+        Row::Line,
+    ];
+    if cards.len() > 1 {
+        let card = |(i, name): (usize, &String)| set(format!("{}: {name}", i + 1), s.card == i + 1, "card", (i + 1).to_string());
+        out.push(Row::Sub(t("Graphics card", "Placa de vídeo"), cards.iter().enumerate().map(card).collect()));
+    }
+    if drives.len() > 1 {
+        let drive = |&(c, n): &(char, Option<u32>)| {
+            let disk = n.map_or(String::new(), |n| format!("  ({} {n})", t("disk", "disco")));
+            set(format!("{c}:{disk}"), s.drive == c, "drive", c)
+        };
+        out.push(Row::Sub(t("Which disk", "Qual disco"), drives.iter().map(drive).collect()));
+    }
+    out.extend([
+        Row::Sub("Monitor", monitors),
+        Row::Sub(t("Position", "Posição"), vec![
+            set(t("Right, beside the tray", "Direita, ao lado da bandeja"), !s.left, "side", "right"),
+            set(t("Left", "Esquerda"), s.left, "side", "left"),
+        ]),
+        Row::Line,
+        Row::Pick(t("Start with Windows", "Iniciar com o Windows").into(), auto, Act::Autostart),
+        Row::Pick(t("Open the settings file", "Abrir o arquivo de configurações").into(), false, Act::File),
+        Row::Pick(t("Exit", "Sair").into(), false, Act::Exit),
+    ]);
+    out
+}
+
+/// Makes a Windows menu; a row's number is its place in `acts`, counted from 1.
+unsafe fn build(rows: &[Row], acts: &mut Vec<Act>) -> HMENU {
+    unsafe {
+        let menu = CreatePopupMenu();
+        for r in rows {
+            match r {
+                Row::Line => AppendMenuW(menu, MF_SEPARATOR, 0, null()),
+                Row::Sub(text, rows) => AppendMenuW(menu, MF_POPUP, build(rows, acts) as usize, wide(text).as_ptr()),
+                Row::Pick(text, on, act) => {
+                    acts.push(act.clone());
+                    AppendMenuW(menu, if *on { MF_CHECKED } else { MF_STRING }, acts.len(), wide(text).as_ptr())
+                }
+            };
+        }
+        menu
+    }
+}
+
+/// Opens the menu at the mouse and does what is picked. True: the meter is to end.
+pub fn ask(hwnd: HWND) -> bool {
+    let pt = unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x16;
+    let cards: Vec<String> = gpu::cards().into_iter().map(|c| c.name).collect();
+    let drives: Vec<_> = disk::letters().into_iter().map(|c| (c, disk::number(c))).collect();
+    let rows = rows(&Settings::read(), pt, bar::all().len() - 1, &cards, &drives, autostart());
+    let mut acts = vec![];
+    let picked = unsafe {
+        let menu = build(&rows, &mut acts);
+        let mut p = POINT::default();
+        GetCursorPos(&mut p);
+        SetForegroundWindow(hwnd); // without this a click elsewhere does not close the menu
+        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, p.x, p.y, 0, hwnd, null());
+        DestroyMenu(menu); // the ones in it, too
+        picked as usize
+    };
+    match picked.checked_sub(1).and_then(|i| acts.get(i)) {
+        Some(Act::Set(key, word)) => _ = settings::set(key, word),
+        Some(Act::Autostart) => set_autostart(!autostart()),
+        Some(Act::File) => {
+            settings::prepare();
+            if let Some(f) = settings::file() {
+                let f = wide(&format!("\"{}\"", f.display()));
+                unsafe { ShellExecuteW(null_mut(), w!("open"), w!("notepad.exe"), f.as_ptr(), null(), SW_SHOWNORMAL) };
+            }
+        }
+        Some(Act::Exit) => return true,
+        None => {}
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat<'a>(rows: &'a [Row], out: &mut Vec<(&'a str, bool, &'a Act)>) {
+        for r in rows {
+            match r {
+                Row::Pick(text, on, act) => out.push((text, *on, act)),
+                Row::Sub(_, rows) => flat(rows, out),
+                Row::Line => {}
+            }
+        }
+    }
+
+    #[test]
+    fn each_row_sets_what_it_says() {
+        let cards = ["Big".to_string(), "Small".to_string()];
+        let drives = [('C', Some(4)), ('D', None)];
+        for pt in [false, true] {
+            let start = Settings::parse("");
+            let all = rows(&start, pt, 2, &cards, &drives, false);
+            let mut picks = vec![];
+            flat(&all, &mut picks);
+            for (text, on, act) in picks {
+                let Act::Set(key, word) = act else { continue };
+                // a row with a tick is how it is now, unless it switches something off
+                let after = Settings::parse(&format!("{key} = {word}"));
+                assert_eq!(on && word != "off", after == start, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn there_is_no_choice_where_there_is_only_one() {
+        let count = |cards: &[String], drives: &[(char, Option<u32>)], others| {
+            let all = rows(&Settings::parse(""), false, others, cards, drives, false);
+            let mut picks = vec![];
+            flat(&all, &mut picks);
+            picks.iter().filter(|p| matches!(p.2, Act::Set("card" | "drive", _)) || p.0.starts_with("Monitor ")).count()
+        };
+        assert_eq!(count(&["One".into()], &[('C', None)], 1), 0);
+        assert_eq!(count(&["One".into(), "Two".into()], &[('C', None), ('D', None)], 2), 6);
+    }
+}
