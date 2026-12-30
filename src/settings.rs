@@ -1,43 +1,6 @@
 //! The settings file, %APPDATA%\WinRust Core Meter\settings.ini. The menu changes a word in it, the user may as well.
+use crate::lang::{self, Lang};
 use std::path::PathBuf;
-
-const DEFAULT: &str = "\
-# Core Meter: right-click the meter for a menu, or change a word here and save. It shows within a second.
-
-# others, primary, all, or numbers: 1 is the main monitor, 2 and up the other ones from left to right (2 3 for two of them).
-# The other monitors need a WinRust bar of their own. With one monitor, others is that one.
-monitors = others
-
-# right (beside the tray) or left (the left end of the bar)
-side = right
-
-# how far it stands from there, 0 to 2000
-offset = 0
-
-# what it shows, and how: off, graph, text or both
-# The graph of cpu has a bar for each core, the others are one bar that fills up.
-cpu = graph
-ram = text
-gpu = off
-vram = off
-disk = off
-
-# the network speed, up and down: on or off
-net = off
-
-# the unit of the network speed: bytes (K and M are kilobytes and megabytes a second) or bits (kilobits and megabits)
-unit = bytes
-
-# the graph of cpu. each: a bar for each physical core, one: a single one for the whole processor
-# auto: each, but one with more than 16 cores
-cores = auto
-
-# the graphics card for gpu and vram: 1 is the one with the most memory
-card = 1
-
-# the drive for disk: how busy the disk is that this drive is on
-drive = C
-";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Monitors {
@@ -80,11 +43,15 @@ impl Show {
     }
 }
 
+/// What there is to show, in the order it has at first.
+const ALL: [&str; 6] = ["cpu", "ram", "gpu", "vram", "disk", "net"];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub monitors: Monitors,
     pub left: bool,
     pub offset: i32,
+    pub order: [&'static str; 6], // from left to right
     pub cores: Cores,
     pub cpu: Show,
     pub ram: Show,
@@ -95,6 +62,7 @@ pub struct Settings {
     pub bits: bool, // the network speed
     pub card: usize,
     pub drive: char,
+    pub language: Option<&'static str>, // its code, or the one of WinRust
 }
 
 impl Settings {
@@ -109,6 +77,7 @@ impl Settings {
             monitors: monitors(&value("monitors")),
             left: value("side") == "left",
             offset: value("offset").parse().unwrap_or(0).clamp(0, 2000),
+            order: order(&value("order")),
             cores: match value("cores").as_str() { "each" => Cores::Each, "one" => Cores::One, _ => Cores::Auto },
             cpu: show("cpu", Show::Graph),
             ram: show("ram", Show::Text),
@@ -118,12 +87,17 @@ impl Settings {
             net: value("net") == "on",
             bits: value("unit") == "bits",
             card: value("card").parse().ok().filter(|&n| n > 0).unwrap_or(1),
+            language: lang::parse(&value("language")).map(|l| l.code),
             drive: value("drive").chars().next().filter(char::is_ascii_alphabetic).map_or('C', |c| c.to_ascii_uppercase()),
         }
     }
 
     pub fn read() -> Settings {
         Settings::parse(&file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+    }
+
+    pub fn lang(&self) -> &'static Lang {
+        self.language.and_then(lang::parse).unwrap_or_else(lang::auto)
     }
 
     /// The values that have a graph, by their names in the file.
@@ -136,6 +110,14 @@ impl Settings {
     pub fn wants(&self, i: usize, bars: usize) -> bool {
         match self.monitors { Monitors::All => true, Monitors::Others => i > 0 || bars == 1, Monitors::These(bits) => i < 32 && bits >> i & 1 == 1 }
     }
+}
+
+/// What is not in the words comes after them.
+fn order(words: &str) -> [&'static str; 6] {
+    let place = |name: &str| words.split([' ', ',']).filter(|w| !w.is_empty()).position(|w| w == name).unwrap_or(usize::MAX);
+    let mut all = ALL;
+    all.sort_by_key(|n| place(n)); // equal ones stay as they are
+    all
 }
 
 fn monitors(word: &str) -> Monitors {
@@ -155,15 +137,34 @@ pub fn file() -> Option<PathBuf> {
 pub fn prepare() {
     if let Some(f) = file().filter(|f| !f.exists()) {
         let _ = f.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(f, DEFAULT.replace('\n', "\r\n"));
+        let _ = std::fs::write(f, filled(lang::auto(), ""));
     }
+}
+
+/// Puts the explanations in the file into the language of the settings.
+pub fn translate() {
+    let Some((f, text)) = file().and_then(|f| std::fs::read_to_string(&f).ok().map(|t| (f, t))) else { return };
+    if let Some(new) = translated(&text, Settings::parse(&text).lang()).filter(|n| *n != text) { let _ = std::fs::write(f, new); }
+}
+
+/// None: the user has changed more than the values, and it stays as it is.
+fn translated(text: &str, to: &Lang) -> Option<String> {
+    lang::ALL.iter().any(|l| filled(l, text).lines().eq(text.lines())).then(|| filled(to, text))
+}
+
+/// The guide with the values of `text`.
+fn filled(lang: &Lang, text: &str) -> String {
+    let guide = lang.guide().lines().map(|l| format!("{l}\r\n")).collect();
+    text.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('=')).fold(guide, |g, (k, v)| with(&g, k.trim(), v.trim()))
 }
 
 /// Changes one value and leaves the rest of the file as it is.
 pub fn set(key: &str, word: &str) -> std::io::Result<()> {
     prepare();
     let f = file().ok_or(std::io::ErrorKind::NotFound)?;
-    std::fs::write(&f, with(&std::fs::read_to_string(&f)?, key, word))
+    std::fs::write(&f, with(&std::fs::read_to_string(&f)?, key, word))?;
+    if key == "language" { translate(); }
+    Ok(())
 }
 
 fn with(text: &str, key: &str, word: &str) -> String {
@@ -190,10 +191,17 @@ mod tests {
         assert_eq!([default.cpu, default.ram, default.gpu, default.vram, default.disk], [Show::Graph, Show::Text, Show::Off, Show::Off, Show::Off]);
         assert!(!default.net && Settings::parse("net = on").net);
         assert_eq!((default.card, default.drive), (1, 'C'));
-        for text in [DEFAULT, "monitors = 0\nside\noffset = far\ncpu = ?\ngpu = ?\ncard = 0\ndrive = 7\ncores = 9"] { assert_eq!(Settings::parse(text), default); }
+        for l in &lang::ALL { assert_eq!(Settings::parse(&l.guide()), default); }
+        assert_eq!(Settings::parse("monitors = 0\nside\noffset = far\norder = ?\ncpu = ?\ngpu = ?\ncard = 0\ndrive = 7\ncores = 9"), default);
         let s = Settings::parse("Monitors=ALL\r\nside = left\r\noffset = 9999\r\nram = off\r\nGPU = Both\r\nunit = bits\r\ncard = 2\r\ndrive = d:");
         assert!(s.monitors == Monitors::All && s.left && s.bits && s.ram == Show::Off && s.gpu == Show::Both);
         assert_eq!((s.offset, s.card, s.drive), (2000, 2, 'D'));
+    }
+
+    #[test]
+    fn the_order_may_be_only_a_part() {
+        assert_eq!(order(""), ALL);
+        assert_eq!(order("net, disk cpu net what"), ["net", "disk", "cpu", "ram", "gpu", "vram"]);
     }
 
     #[test]
@@ -209,10 +217,22 @@ mod tests {
 
     #[test]
     fn a_change_keeps_the_comments() {
-        let text = with(DEFAULT, "side", "left");
-        assert!(Settings::parse(&text).left);
-        assert_eq!(text.lines().count(), DEFAULT.lines().count());
-        assert!(text.contains("# right (beside the tray)"));
+        for guide in lang::ALL.iter().map(Lang::guide) {
+            let text = with(&guide, "side", "left");
+            assert!(Settings::parse(&text).left);
+            assert_eq!(text.lines().count(), guide.lines().count());
+            assert!(text.contains("#   right "));
+        }
         assert_eq!(with("a = 1", "disk", "text"), "a = 1\r\ndisk = text\r\n");
+    }
+
+    #[test]
+    fn another_language_keeps_the_values_and_what_the_user_wrote() {
+        let [en, pt] = ["en", "pt"].map(|c| lang::parse(c).unwrap());
+        let text = with(&with(&filled(en, ""), "side", "left"), "language", "pt");
+        let new = translated(&text, pt).unwrap();
+        assert!(new.contains("CONFIGURAÇÕES") && Settings::parse(&new) == Settings::parse(&text));
+        assert_eq!(translated(&new, en).unwrap(), text);
+        assert_eq!(translated(&format!("# my own note\r\n{text}"), pt), None);
     }
 }

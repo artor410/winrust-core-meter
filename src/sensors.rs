@@ -13,6 +13,7 @@ const MANY: usize = 16; // cores: with more, `auto` shows one bar for all
 pub struct Reading {
     pub bars: Vec<u8>, // of the processor
     pub columns: Vec<Vec<Item>>, // of one or two
+    pub bars_at: usize, // so many columns are left of the bars
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,14 +90,33 @@ impl Sensors {
         let (gpu, vram) = self.gpu.as_mut().map_or((None, None), |(_, g)| (g.load(), g.memory()));
         if gpu.is_none() { self.gpu = None; }
 
-        let drive = format!("{}:", set.drive);
-        let values = [(set.ram, "RAM", Some(cpu::memory())), (set.gpu, "GPU", gpu), (set.vram, "VRAM", vram), (set.disk, &drive, disk)];
-        let mut items = vec![];
-        if set.cpu.text() { items.push(Item { label: "CPU".into(), graph: None, text: Some(Text::percent(Some(cpu.cpu))), full: is_full("CPU", Some(cpu.cpu)) }); }
-        items.extend(values.into_iter().filter_map(|(show, label, value)| item(label, show, value)));
-        let mut columns: Vec<Vec<Item>> = items.chunks(2).map(<[Item]>::to_vec).collect();
-        if set.net { columns.push(self.network(set)); } else { self.net = None; }
-        Reading { bars: if set.cpu.graph() { bars(set.cores, cpu.cores, cpu.cpu) } else { vec![] }, columns }
+        if !set.net { self.net = None; }
+
+        let mut r = Reading::default();
+        let mut open = false; // the last column takes one more
+        for name in set.order {
+            if name == "cpu" && set.cpu.graph() {
+                r.bars = bars(set.cores, cpu.cores.clone(), cpu.cpu);
+                (r.bars_at, open) = (r.columns.len(), false);
+            }
+            let new = match name {
+                "cpu" if set.cpu.text() => item("CPU", Show::Text, Some(cpu.cpu)),
+                "ram" => item("RAM", set.ram, Some(cpu::memory())),
+                "gpu" => item("GPU", set.gpu, gpu),
+                "vram" => item("VRAM", set.vram, vram),
+                "disk" => item(&format!("{}:", set.drive), set.disk, disk),
+                "net" if set.net => {
+                    r.columns.push(self.network(set));
+                    open = false;
+                    None
+                }
+                _ => None,
+            };
+            let Some(new) = new else { continue };
+            match r.columns.last_mut().filter(|_| open) { Some(last) => last.push(new), None => r.columns.push(vec![new]) }
+            open = !open;
+        }
+        r
     }
 
     fn network(&mut self, set: &Settings) -> Vec<Item> {
@@ -150,5 +170,17 @@ mod tests {
         assert!(gone.bars.is_empty() && gone.columns[0][1].text == Some(Text::percent(None)));
         s.sample(&Settings::parse(""));
         assert!(s.disk.is_none() && s.gpu.is_none() && s.net.is_none());
+    }
+
+    #[test]
+    fn everything_stands_in_the_order_of_the_settings() {
+        let mut s = Sensors::new();
+        let mut show = |order: &str| {
+            let r = s.sample(&Settings::parse(&format!("order = {order}\nram = text\ngpu = text\nvram = text\ndisk = text\nnet = on")));
+            (r.bars_at, r.columns.iter().map(|c| c.iter().map(|i| i.label.clone()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(", "))
+        };
+        assert_eq!(show(""), (0, "RAM GPU, VRAM C:, \u{2191} \u{2193}".into()));
+        assert_eq!(show("ram gpu vram disk net cpu"), (3, "RAM GPU, VRAM C:, \u{2191} \u{2193}".into()));
+        assert_eq!(show("net disk cpu"), (2, "\u{2191} \u{2193}, C:, RAM GPU, VRAM".into()));
     }
 }

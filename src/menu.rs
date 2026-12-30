@@ -1,9 +1,9 @@
 //! The right-click menu, and starting with Windows.
+use crate::lang::{self, Lang};
 use crate::settings::{self, Cores, Monitors, Settings, Show};
 use crate::{bar, disk, gpu};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, POINT};
-use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -52,7 +52,7 @@ enum Act {
 
 enum Row {
     Pick(String, bool, Act), // its text, and whether it has a tick
-    Sub(&'static str, Vec<Row>),
+    Sub(String, Vec<Row>),
     Line,
 }
 
@@ -61,22 +61,22 @@ fn set(text: impl Into<String>, on: bool, key: &'static str, word: impl Into<Str
 }
 
 /// The menu. `others` is how many other bars there are, `drives` have the numbers of their disks.
-fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char, Option<u32>)], auto: bool) -> Vec<Row> {
-    let t = |en: &'static str, pt_text: &'static str| if pt { pt_text } else { en };
+fn rows(s: &Settings, l: &Lang, others: usize, cards: &[String], drives: &[(char, Option<u32>)], auto: bool) -> Vec<Row> {
+    let t = |key| l.text(key);
     let mut monitors = vec![
-        set(t("Primary", "Principal"), s.monitors == Monitors::These(1), "monitors", "primary"),
-        set(t("Others", "Os outros"), s.monitors == Monitors::Others, "monitors", "others"),
-        set(t("All", "Todos"), s.monitors == Monitors::All, "monitors", "all"),
+        set(t("primary"), s.monitors == Monitors::These(1), "monitors", "primary"),
+        set(t("others"), s.monitors == Monitors::Others, "monitors", "others"),
+        set(t("all"), s.monitors == Monitors::All, "monitors", "all"),
     ];
     if others > 1 {
         monitors.push(Row::Line);
-        monitors.extend((2..others + 2).map(|n| set(format!("Monitor {n}"), s.monitors == Monitors::These(1 << (n - 1)), "monitors", n.to_string())));
+        monitors.extend((2..others + 2).map(|n| set(format!("{} {n}", t("monitor")), s.monitors == Monitors::These(1 << (n - 1)), "monitors", n.to_string())));
     }
     let show = |key, now: Show| vec![
-        set(t("Off", "Desligado"), now == Show::Off, key, "off"),
-        set(t("Graph", "Gráfico"), now == Show::Graph, key, "graph"),
-        set(t("Text", "Texto"), now == Show::Text, key, "text"),
-        set(t("Both", "Os dois"), now == Show::Both, key, "both"),
+        set(t("off"), now == Show::Off, key, "off"),
+        set(t("graph"), now == Show::Graph, key, "graph"),
+        set(t("text"), now == Show::Text, key, "text"),
+        set(t("both"), now == Show::Both, key, "both"),
     ];
     // a value's own choices, below how it shows
     let with = |key, now, more: Vec<Row>| {
@@ -86,13 +86,13 @@ fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char
         rows
     };
     let cores = vec![
-        set(t("Cores: automatic", "Núcleos: automático"), s.cores == Cores::Auto, "cores", "auto"),
-        set(t("A bar for each core", "Uma barra por núcleo"), s.cores == Cores::Each, "cores", "each"),
-        set(t("Simple: one bar", "Simplificado: uma barra"), s.cores == Cores::One, "cores", "one"),
+        set(t("cores_auto"), s.cores == Cores::Auto, "cores", "auto"),
+        set(t("cores_each"), s.cores == Cores::Each, "cores", "each"),
+        set(t("cores_one"), s.cores == Cores::One, "cores", "one"),
     ];
     let network = vec![
-        set(t("Off", "Desligado"), !s.net, "net", "off"),
-        set(t("On", "Ligado"), s.net, "net", "on"),
+        set(t("off"), !s.net, "net", "off"),
+        set(t("on"), s.net, "net", "on"),
         Row::Line,
         set("MB/s", !s.bits, "unit", "bytes"),
         set("Mb/s", s.bits, "unit", "bits"),
@@ -100,34 +100,43 @@ fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char
     let card = |(i, name): (usize, &String)| set(format!("{}: {name}", i + 1), s.card == i + 1, "card", (i + 1).to_string());
     let choice = || if cards.len() > 1 { cards.iter().enumerate().map(card).collect() } else { vec![] };
     let drive = |&(c, n): &(char, Option<u32>)| {
-        let disk = n.map_or(String::new(), |n| format!("  ({} {n})", t("disk", "disco")));
+        let disk = n.map_or(String::new(), |n| format!("  ({} {n})", t("disk_n")));
         set(format!("{c}:{disk}"), s.drive == c, "drive", c)
     };
     let disks = if drives.len() > 1 { drives.iter().map(drive).collect() } else { vec![] };
     let mut out = vec![
-        Row::Sub("CPU", with("cpu", s.cpu, cores)),
-        Row::Sub("RAM", show("ram", s.ram)),
-        Row::Sub("GPU", with("gpu", s.gpu, choice())),
-        Row::Sub("VRAM", with("vram", s.vram, choice())),
-        Row::Sub(t("Disk", "Disco"), with("disk", s.disk, disks)),
-        Row::Sub(t("Network", "Rede"), network),
-        Row::Sub(t("Show all as", "Mostrar tudo como"), vec![
-            Row::Pick(t("Graph", "Gráfico").into(), false, Act::Every("graph")),
-            Row::Pick(t("Text", "Texto").into(), false, Act::Every("text")),
-            Row::Pick(t("Both", "Os dois").into(), false, Act::Every("both")),
+        Row::Sub("CPU".into(), with("cpu", s.cpu, cores)),
+        Row::Sub("RAM".into(), show("ram", s.ram)),
+        Row::Sub("GPU".into(), with("gpu", s.gpu, choice())),
+        Row::Sub("VRAM".into(), with("vram", s.vram, choice())),
+        Row::Sub(t("disk").into(), with("disk", s.disk, disks)),
+        Row::Sub(t("network").into(), network),
+        Row::Sub(t("all_as").into(), vec![
+            Row::Pick(t("graph").into(), false, Act::Every("graph")),
+            Row::Pick(t("text").into(), false, Act::Every("text")),
+            Row::Pick(t("both").into(), false, Act::Every("both")),
         ]),
         Row::Line,
     ];
+    let rest = s.order.into_iter().filter(|&n| n != "cpu").collect::<Vec<_>>().join(" ");
+    // whoever is in the wrong language finds it, too
+    let language = if l.code == "en" { t("language").into() } else { format!("{} (Language)", t("language")) };
+    let mut languages = vec![set(t("auto"), s.language.is_none(), "language", "auto"), Row::Line];
+    languages.extend(lang::ALL.iter().map(|l| set(l.name, s.language == Some(l.code), "language", l.code)));
     out.extend([
-        Row::Sub("Monitor", monitors),
-        Row::Sub(t("Position", "Posição"), vec![
-            set(t("Right, beside the tray", "Direita, ao lado da bandeja"), !s.left, "side", "right"),
-            set(t("Left", "Esquerda"), s.left, "side", "left"),
+        Row::Sub(t("monitor").into(), monitors),
+        Row::Sub(t("position").into(), vec![
+            set(t("right"), !s.left, "side", "right"),
+            set(t("left"), s.left, "side", "left"),
+            Row::Line,
+            set(t("cpu_left"), s.order[0] == "cpu", "order", format!("cpu {rest}")),
+            set(t("cpu_right"), s.order[5] == "cpu", "order", format!("{rest} cpu")),
         ]),
+        Row::Sub(language, languages),
         Row::Line,
-        Row::Pick(t("Start with Windows", "Iniciar com o Windows").into(), auto, Act::Autostart),
-        Row::Pick(t("Open the settings file", "Abrir o arquivo de configurações").into(), false, Act::File),
-        Row::Pick(t("Exit", "Sair").into(), false, Act::Exit),
+        Row::Pick(t("autostart").into(), auto, Act::Autostart),
+        Row::Pick(t("open").into(), false, Act::File),
+        Row::Pick(t("exit").into(), false, Act::Exit),
     ]);
     out
 }
@@ -152,17 +161,18 @@ unsafe fn build(rows: &[Row], acts: &mut Vec<Act>) -> HMENU {
 
 /// Opens the menu at the mouse and does what is picked. True: the meter is to end.
 pub fn ask(hwnd: HWND) -> bool {
-    let pt = unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x16;
+    let set = Settings::read();
+    let l = set.lang();
     let cards: Vec<String> = gpu::cards().into_iter().map(|c| c.name).collect();
     let drives: Vec<_> = disk::letters().into_iter().map(|c| (c, disk::number(c))).collect();
-    let rows = rows(&Settings::read(), pt, bar::all().len() - 1, &cards, &drives, autostart());
+    let rows = rows(&set, l, bar::all().len() - 1, &cards, &drives, autostart());
     let mut acts = vec![];
     let picked = unsafe {
         let menu = build(&rows, &mut acts);
         let mut p = POINT::default();
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd); // without this a click elsewhere does not close the menu
-        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, p.x, p.y, 0, hwnd, null());
+        let picked = TrackPopupMenu(menu, if l.code == "ar" { TPM_LAYOUTRTL } else { 0 } | TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, p.x, p.y, 0, hwnd, null());
         DestroyMenu(menu); // the ones in it, too
         picked as usize
     };
@@ -174,6 +184,7 @@ pub fn ask(hwnd: HWND) -> bool {
         Some(Act::Autostart) => set_autostart(!autostart()),
         Some(Act::File) => {
             settings::prepare();
+            settings::translate();
             if let Some(f) = settings::file() {
                 let f = wide(&format!("\"{}\"", f.display()));
                 unsafe { ShellExecuteW(null_mut(), w!("open"), w!("notepad.exe"), f.as_ptr(), null(), SW_SHOWNORMAL) };
@@ -203,9 +214,9 @@ mod tests {
     fn each_row_sets_what_it_says() {
         let cards = ["Big".to_string(), "Small".to_string()];
         let drives = [('C', Some(4)), ('D', None)];
-        for pt in [false, true] {
+        for l in &lang::ALL {
             let start = Settings::parse("");
-            let all = rows(&start, pt, 2, &cards, &drives, false);
+            let all = rows(&start, l, 2, &cards, &drives, false);
             let mut picks = vec![];
             flat(&all, &mut picks);
             for (text, on, act) in picks {
@@ -220,7 +231,7 @@ mod tests {
     #[test]
     fn there_is_no_choice_where_there_is_only_one() {
         let count = |cards: &[String], drives: &[(char, Option<u32>)], others| {
-            let all = rows(&Settings::parse(""), false, others, cards, drives, false);
+            let all = rows(&Settings::parse(""), &lang::ALL[0], others, cards, drives, false);
             let mut picks = vec![];
             flat(&all, &mut picks);
             picks.iter().filter(|p| matches!(p.2, Act::Set("card" | "drive", _)) || p.0.starts_with("Monitor ")).count()

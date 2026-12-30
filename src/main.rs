@@ -9,6 +9,7 @@ mod cpu;
 mod disk;
 mod draw;
 mod gpu;
+mod lang;
 mod menu;
 mod net;
 mod sensors;

@@ -189,13 +189,13 @@ pub fn paint(s: &Scene) -> Option<Canvas> {
     let mut c = Canvas::new(s.w, s.h)?;
     let px = |v: i32| (v * s.dpi / 96).max(1);
     let n = s.reading.bars.len();
-    let graphs = text(&mut c, s, if n == 0 { 0 } else { bars_width(n, s.dpi) + px(BETWEEN) });
+    let (left, graphs) = text(&mut c, s);
     // almost nothing, but enough for the mouse to find the whole meter
     for p in c.px().iter_mut().filter(|p| **p == 0) { *p = 0x0100_0000; }
     let tall = px(TALL).min(s.h);
     let (wide, step) = pitch(n);
     for (i, &load) in s.reading.bars.iter().enumerate() {
-        c.bar(Area { x: i as i32 * px(step), y: (s.h - tall) / 2, w: px(wide), h: tall }, height(load, tall, px(2)), s.accent, s.ink);
+        c.bar(Area { x: left + i as i32 * px(step), y: (s.h - tall) / 2, w: px(wide), h: tall }, height(load, tall, px(2)), s.accent, s.ink);
     }
     for (x, mid, load, full) in graphs {
         let (long, thick) = (px(LONG), px(THICK));
@@ -205,10 +205,12 @@ pub fn paint(s: &Scene) -> Option<Canvas> {
 }
 
 /// The texts, first in white on black: how light a pixel got is how much ink it has. Returns where the graphs go between them.
-fn text(c: &mut Canvas, s: &Scene, mut x: i32) -> Vec<(i32, i32, u8, bool)> {
+fn text(c: &mut Canvas, s: &Scene) -> (i32, Vec<(i32, i32, u8, bool)>) {
     let px = |v: i32| v * s.dpi / 96;
     let (mid, line) = (s.h / 2, px(LINE));
     let (mut hot, mut graphs) = (vec![], vec![]);
+    let (n, at) = (s.reading.bars.len(), s.reading.bars_at);
+    let (mut x, mut left) = (0, 0); // left: of the bars
     unsafe {
         let font = Font::new(s.dpi);
         let old = SelectObject(c.dc, font.0);
@@ -218,7 +220,11 @@ fn text(c: &mut Canvas, s: &Scene, mut x: i32) -> Vec<(i32, i32, u8, bool)> {
             let text = utf16(text);
             DrawTextW(c.dc, text.as_ptr(), text.len() as i32, &mut r, side | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
         };
-        for (column, (label, wide)) in s.reading.columns.iter().zip(columns(&s.reading.columns, s.dpi)) {
+        for (i, (column, (label, wide))) in s.reading.columns.iter().zip(columns(&s.reading.columns, s.dpi)).enumerate() {
+            if n > 0 && i == at {
+                left = x;
+                x += bars_width(n, s.dpi) + px(BETWEEN);
+            }
             let (from, end) = (x + label + px(LABEL), x + label + px(LABEL) + wide);
             for (i, item) in column.iter().enumerate() {
                 let top = mid - line * column.len() as i32 / 2 + i as i32 * line;
@@ -235,6 +241,7 @@ fn text(c: &mut Canvas, s: &Scene, mut x: i32) -> Vec<(i32, i32, u8, bool)> {
             }
             x = end + px(BETWEEN);
         }
+        if at >= s.reading.columns.len() { left = x; }
         GdiFlush();
         SelectObject(c.dc, old);
     }
@@ -244,7 +251,7 @@ fn text(c: &mut Canvas, s: &Scene, mut x: i32) -> Vec<(i32, i32, u8, bool)> {
         let full = hot.iter().any(|r| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y));
         *p = ink(if full { HOT } else { s.ink }, (*p >> 8 & 255) as f32 / 255.0);
     }
-    graphs
+    (left, graphs)
 }
 
 #[cfg(test)]
@@ -255,7 +262,7 @@ mod tests {
     fn scene(bars: &[u8], texts: &[&str], full: bool, dpi: i32) -> Scene {
         let text = || Text { value: "96%".into(), room: "99%", right: true };
         let items: Vec<Item> = texts.iter().map(|&t| Item { label: t.into(), graph: None, text: Some(text()), full }).collect();
-        let reading = Reading { bars: bars.into(), columns: items.chunks(2).map(<[Item]>::to_vec).collect() };
+        let reading = Reading { bars: bars.into(), columns: items.chunks(2).map(<[Item]>::to_vec).collect(), bars_at: 0 };
         Scene { w: width(&reading, dpi), reading, h: 48 * dpi / 96, dpi, ink: 0xFF_FFFF, accent: 0x00_80FF }
     }
 
@@ -268,11 +275,15 @@ mod tests {
     fn there_is_a_bar_for_each_core() {
         for dpi in [96, 144] {
             for n in [1, 6, 8, 12, 24, 64] {
-                let s = scene(&vec![100; n], &["CPU", "RAM"], false, dpi);
-                let (end, row) = (bars_width(n, dpi), (s.h / 2 * s.w) as usize);
-                let line: Vec<bool> = paint(&s).unwrap().px()[row..row + end as usize].iter().map(|&p| p == 0xFF00_80FF).collect();
-                let bars = line.iter().enumerate().filter(|&(i, &on)| on && (i == 0 || !line[i - 1])).count();
-                assert_eq!(bars, n, "{n} cores at {dpi} dpi");
+                for at in [0, 1] {
+                    let mut s = scene(&vec![100; n], &["CPU", "RAM"], false, dpi);
+                    s.reading.bars_at = at;
+                    let (wide, row) = (bars_width(n, dpi) as usize, (s.h / 2 * s.w) as usize);
+                    let row: Vec<bool> = paint(&s).unwrap().px()[row..row + s.w as usize].iter().map(|&p| p == 0xFF00_80FF).collect();
+                    let line = if at == 0 { &row[..wide] } else { &row[row.len() - wide..] }; // left or right of the texts
+                    let bars = line.iter().enumerate().filter(|&(i, &on)| on && (i == 0 || !line[i - 1])).count();
+                    assert_eq!((bars, row.iter().filter(|&&on| on).count()), (n, line.iter().filter(|&&on| on).count()), "{n} cores at {dpi} dpi");
+                }
             }
         }
     }
