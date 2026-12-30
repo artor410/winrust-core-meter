@@ -1,5 +1,5 @@
 //! The right-click menu, and starting with Windows.
-use crate::settings::{self, Cores, Monitors, Settings};
+use crate::settings::{self, Cores, Monitors, Settings, Show};
 use crate::{bar, disk, gpu};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -44,6 +44,7 @@ pub fn follow_dark_mode() {
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
     Set(&'static str, String),
+    Every(&'static str), // what is on shows like this
     Autostart,
     File,
     Exit,
@@ -59,10 +60,6 @@ fn set(text: impl Into<String>, on: bool, key: &'static str, word: impl Into<Str
     Row::Pick(text.into(), on, Act::Set(key, word.into()))
 }
 
-fn switch(text: &str, on: bool, key: &'static str) -> Row {
-    set(text, on, key, if on { "off" } else { "on" })
-}
-
 /// The menu. `others` is how many other bars there are, `drives` have the numbers of their disks.
 fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char, Option<u32>)], auto: bool) -> Vec<Row> {
     let t = |en: &'static str, pt_text: &'static str| if pt { pt_text } else { en };
@@ -75,31 +72,46 @@ fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char
         monitors.push(Row::Line);
         monitors.extend((2..others + 2).map(|n| set(format!("Monitor {n}"), s.monitors == Monitors::These(1 << (n - 1)), "monitors", n.to_string())));
     }
+    let show = |key, now: Show| vec![
+        set(t("Off", "Desligado"), now == Show::Off, key, "off"),
+        set(t("Graph", "Gráfico"), now == Show::Graph, key, "graph"),
+        set(t("Text", "Texto"), now == Show::Text, key, "text"),
+        set(t("Both", "Os dois"), now == Show::Both, key, "both"),
+    ];
+    // a value's own choices, below how it shows
+    let with = |key, now, more: Vec<Row>| {
+        let mut rows = show(key, now);
+        if !more.is_empty() { rows.push(Row::Line); }
+        rows.extend(more);
+        rows
+    };
+    let cores = vec![
+        set(t("Cores: automatic", "Núcleos: automático"), s.cores == Cores::Auto, "cores", "auto"),
+        set(t("A bar for each core", "Uma barra por núcleo"), s.cores == Cores::Each, "cores", "each"),
+        set(t("Simple: one bar", "Simplificado: uma barra"), s.cores == Cores::One, "cores", "one"),
+    ];
+    let units = vec![set("MB/s", !s.bits, "unit", "bytes"), set("Mb/s", s.bits, "unit", "bits")];
+    let card = |(i, name): (usize, &String)| set(format!("{}: {name}", i + 1), s.card == i + 1, "card", (i + 1).to_string());
+    let choice = || if cards.len() > 1 { cards.iter().enumerate().map(card).collect() } else { vec![] };
+    let drive = |&(c, n): &(char, Option<u32>)| {
+        let disk = n.map_or(String::new(), |n| format!("  ({} {n})", t("disk", "disco")));
+        set(format!("{c}:{disk}"), s.drive == c, "drive", c)
+    };
+    let disks = if drives.len() > 1 { drives.iter().map(drive).collect() } else { vec![] };
     let mut out = vec![
-        Row::Sub(t("Cores", "Núcleos"), vec![
-            set(t("Automatic", "Automático"), s.cores == Cores::Auto, "cores", "auto"),
-            set(t("A bar for each core", "Uma barra por núcleo"), s.cores == Cores::Each, "cores", "each"),
-            set(t("Simple: one bar", "Simplificado: uma barra"), s.cores == Cores::One, "cores", "one"),
-            set(t("None", "Nenhuma"), s.cores == Cores::Off, "cores", "off"),
+        Row::Sub("CPU", with("cpu", s.cpu, cores)),
+        Row::Sub("RAM", show("ram", s.ram)),
+        Row::Sub("GPU", with("gpu", s.gpu, choice())),
+        Row::Sub("VRAM", with("vram", s.vram, choice())),
+        Row::Sub(t("Disk", "Disco"), with("disk", s.disk, disks)),
+        Row::Sub(t("Network", "Rede"), with("net", s.net, units)),
+        Row::Sub(t("Show all as", "Mostrar tudo como"), vec![
+            Row::Pick(t("Graph", "Gráfico").into(), false, Act::Every("graph")),
+            Row::Pick(t("Text", "Texto").into(), false, Act::Every("text")),
+            Row::Pick(t("Both", "Os dois").into(), false, Act::Every("both")),
         ]),
-        switch("CPU", s.cpu, "cpu"),
-        switch("RAM", s.ram, "ram"),
-        switch("GPU", s.gpu, "gpu"),
-        switch("VRAM", s.vram, "vram"),
-        switch(t("Disk", "Disco"), s.disk, "disk"),
         Row::Line,
     ];
-    if cards.len() > 1 {
-        let card = |(i, name): (usize, &String)| set(format!("{}: {name}", i + 1), s.card == i + 1, "card", (i + 1).to_string());
-        out.push(Row::Sub(t("Graphics card", "Placa de vídeo"), cards.iter().enumerate().map(card).collect()));
-    }
-    if drives.len() > 1 {
-        let drive = |&(c, n): &(char, Option<u32>)| {
-            let disk = n.map_or(String::new(), |n| format!("  ({} {n})", t("disk", "disco")));
-            set(format!("{c}:{disk}"), s.drive == c, "drive", c)
-        };
-        out.push(Row::Sub(t("Which disk", "Qual disco"), drives.iter().map(drive).collect()));
-    }
     out.extend([
         Row::Sub("Monitor", monitors),
         Row::Sub(t("Position", "Posição"), vec![
@@ -150,6 +162,9 @@ pub fn ask(hwnd: HWND) -> bool {
     };
     match picked.checked_sub(1).and_then(|i| acts.get(i)) {
         Some(Act::Set(key, word)) => _ = settings::set(key, word),
+        Some(Act::Every(word)) => {
+            for (key, now) in settings::Settings::read().values() { if now.is_on() { let _ = settings::set(key, word); } }
+        }
         Some(Act::Autostart) => set_autostart(!autostart()),
         Some(Act::File) => {
             settings::prepare();
@@ -189,9 +204,9 @@ mod tests {
             flat(&all, &mut picks);
             for (text, on, act) in picks {
                 let Act::Set(key, word) = act else { continue };
-                // a row with a tick is how it is now, unless it switches something off
+                // a row with a tick is how it is now
                 let after = Settings::parse(&format!("{key} = {word}"));
-                assert_eq!(on && word != "off", after == start, "{text}");
+                assert_eq!(on, after == start, "{text}");
             }
         }
     }
@@ -205,6 +220,6 @@ mod tests {
             picks.iter().filter(|p| matches!(p.2, Act::Set("card" | "drive", _)) || p.0.starts_with("Monitor ")).count()
         };
         assert_eq!(count(&["One".into()], &[('C', None)], 1), 0);
-        assert_eq!(count(&["One".into(), "Two".into()], &[('C', None), ('D', None)], 2), 6);
+        assert_eq!(count(&["One".into(), "Two".into()], &[('C', None), ('D', None)], 2), 8); // the cards are below GPU and VRAM
     }
 }

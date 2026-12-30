@@ -1,6 +1,6 @@
 //! The picture of the meter: bars for the cores and small texts in two lines, on nothing.
 use crate::bar::Area;
-use crate::sensors::Reading;
+use crate::sensors::{self, Item, Reading, SAMPLES};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -9,8 +9,11 @@ use windows_sys::w;
 
 const TALL: i32 = 18; // logical pixels, scaled with the bar. The bars are as big as those of WinRust's own CPU meter
 const BETWEEN: i32 = 9; // from the bars to the texts, and from column to column
+const LABEL: i32 = 4; // from a label to its value, and from a graph to its text
+const LINE: i32 = 15;
+const LOW: i32 = 11; // a graph that shares its column with something
+const LETTERS: i32 = 12;
 const TRACK: f32 = 0.2; // how much of the part above the load shows
-const FULL: u8 = 95; // percent: from here on a value has another colour
 const HOT: u32 = 0xFF_7A59;
 
 /// A picture with transparency (premultiplied BGRA).
@@ -108,7 +111,7 @@ struct Font(HFONT);
 
 impl Font {
     fn new(dpi: i32) -> Font {
-        Font(unsafe { CreateFontW(-12 * dpi / 96, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0, w!("Segoe UI")) })
+        Font(unsafe { CreateFontW(-LETTERS * dpi / 96, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, ANTIALIASED_QUALITY as u32, 0, w!("Segoe UI")) })
     }
 }
 
@@ -122,19 +125,23 @@ fn utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
-/// Two texts stand above each other, the next two beside them. Each column has room for the longest value there can be: the meter
-/// changes its width only with the settings.
-fn columns(texts: &[(String, Option<u8>)], dpi: i32) -> Vec<i32> {
-    if texts.is_empty() { return vec![]; }
+/// The room of each column's labels and of what is beside them.
+fn columns(all: &[Vec<Item>], dpi: i32) -> Vec<(i32, i32)> {
+    if all.is_empty() { return vec![]; }
     unsafe {
         let (dc, font) = (CreateCompatibleDC(null_mut()), Font::new(dpi));
         let old = SelectObject(dc, font.0);
-        let wide = |t: &(String, Option<u8>)| {
-            let (s, mut size) = (utf16(&format!("{} 100%", t.0)), SIZE::default());
+        let wide = |s: &str| {
+            let (s, mut size) = (utf16(s), SIZE::default());
             GetTextExtentPoint32W(dc, s.as_ptr(), s.len() as i32, &mut size);
             size.cx + 1
         };
-        let all = texts.chunks(2).map(|two| two.iter().map(wide).max().unwrap_or(0)).collect();
+        let beside = |i: &Item| {
+            let (graph, text) = (i.graph.map(|_| bars_width(SAMPLES, dpi)), i.text.as_ref().map(|t| wide(t.room)));
+            graph.unwrap_or(0) + text.unwrap_or(0) + if graph.is_some() && text.is_some() { LABEL * dpi / 96 } else { 0 }
+        };
+        let most = |column: &[Item], of: &dyn Fn(&Item) -> i32| column.iter().map(of).max().unwrap_or(0);
+        let all = all.iter().map(|c| (most(c, &|i| wide(&i.label)), most(c, &beside))).collect();
         SelectObject(dc, old);
         DeleteDC(dc);
         all
@@ -148,7 +155,7 @@ fn bars_width(bars: usize, dpi: i32) -> i32 {
 }
 
 pub fn width(r: &Reading, dpi: i32) -> i32 {
-    let parts: Vec<i32> = columns(&r.texts, dpi).into_iter().chain([bars_width(r.bars.len(), dpi)]).filter(|&w| w > 0).collect();
+    let parts: Vec<i32> = columns(&r.columns, dpi).into_iter().map(|(label, value)| label + LABEL * dpi / 96 + value).chain([bars_width(r.bars.len(), dpi)]).filter(|&w| w > 0).collect();
     parts.iter().sum::<i32>() + (parts.len() as i32 - 1).max(0) * (BETWEEN * dpi / 96)
 }
 
@@ -167,38 +174,60 @@ pub fn paint(s: &Scene) -> Option<Canvas> {
     let mut c = Canvas::new(s.w, s.h)?;
     let px = |v: i32| (v * s.dpi / 96).max(1);
     let n = s.reading.bars.len();
-    text(&mut c, s, if n == 0 { 0 } else { bars_width(n, s.dpi) + px(BETWEEN) });
+    let graphs = text(&mut c, s, if n == 0 { 0 } else { bars_width(n, s.dpi) + px(BETWEEN) });
     // almost nothing, but enough for the mouse to find the whole meter
     for p in c.px().iter_mut().filter(|p| **p == 0) { *p = 0x0100_0000; }
-    let ((wide, step), tall) = (pitch(n), px(TALL).min(s.h));
-    let top = (s.h - tall) / 2;
-    for (i, &load) in s.reading.bars.iter().enumerate() {
-        let (x, high) = (i as i32 * px(step), height(load, tall, px(2)));
-        c.bar(Area { x, y: top, w: px(wide), h: tall }, high, s.accent, s.ink);
+    let tall = px(TALL).min(s.h);
+    bars(&mut c, s, &s.reading.bars, (0, (s.h - tall) / 2, tall), |_| s.accent);
+    for (x, y, tall, g) in graphs {
+        let newest = if sensors::ends_full(&g) { HOT } else { s.ink };
+        bars(&mut c, s, &g, (x, y, tall), |i| if i == SAMPLES - 1 { newest } else { s.accent });
     }
     Some(c)
 }
 
-/// The texts, first in white on black: how light a pixel got is how much ink it has.
-fn text(c: &mut Canvas, s: &Scene, mut x: i32) {
-    let (mid, line) = (s.h / 2, 16 * s.dpi / 96);
-    let mut hot = vec![]; // the values that stand out
+/// Bars side by side from (x, y) on.
+fn bars(c: &mut Canvas, s: &Scene, loads: &[u8], (x, y, tall): (i32, i32, i32), color: impl Fn(usize) -> u32) {
+    let px = |v: i32| (v * s.dpi / 96).max(1);
+    let (wide, step) = pitch(loads.len());
+    for (i, &load) in loads.iter().enumerate() {
+        c.bar(Area { x: x + i as i32 * px(step), y, w: px(wide), h: tall }, height(load, tall, px(2)), color(i), s.ink);
+    }
+}
+
+/// The texts, first in white on black: how light a pixel got is how much ink it has. Returns where the graphs go between them.
+fn text(c: &mut Canvas, s: &Scene, mut x: i32) -> Vec<(i32, i32, i32, sensors::Graph)> {
+    let px = |v: i32| v * s.dpi / 96;
+    let (mid, line) = (s.h / 2, px(LINE));
+    let (mut hot, mut graphs) = (vec![], vec![]);
     unsafe {
         let font = Font::new(s.dpi);
         let old = SelectObject(c.dc, font.0);
         SetBkMode(c.dc, TRANSPARENT as i32);
         SetTextColor(c.dc, 0xFF_FFFF);
-        for (two, wide) in s.reading.texts.chunks(2).zip(columns(&s.reading.texts, s.dpi)) {
-            for (i, (name, value)) in two.iter().enumerate() {
-                let top = if two.len() == 1 { mid - line / 2 } else { mid - line + i as i32 * line };
-                let mut r = RECT { left: x, top, right: x + wide, bottom: top + line };
-                let number = value.map_or("\u{2013}".into(), |v| format!("{v}%"));
-                for (t, side) in [(utf16(name), DT_LEFT), (utf16(&number), DT_RIGHT)] {
-                    DrawTextW(c.dc, t.as_ptr(), t.len() as i32, &mut r, side | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        let put = |text: &str, mut r: RECT, side: u32| {
+            let text = utf16(text);
+            DrawTextW(c.dc, text.as_ptr(), text.len() as i32, &mut r, side | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
+        };
+        for (column, (label, wide)) in s.reading.columns.iter().zip(columns(&s.reading.columns, s.dpi)) {
+            let (from, end) = (x + label + px(LABEL), x + label + px(LABEL) + wide);
+            for (i, item) in column.iter().enumerate() {
+                let top = mid - line * column.len() as i32 / 2 + i as i32 * line;
+                let r = RECT { left: x, top, right: end, bottom: top + line };
+                put(&item.label, r, DT_LEFT);
+                let graph = item.graph.map_or(0, |_| bars_width(SAMPLES, s.dpi));
+                if let Some(g) = item.graph {
+                    let tall = px(if column.len() == 1 { TALL } else { LOW });
+                    // alone it ends where the value above or below it does
+                    graphs.push((if item.text.is_some() { from } else { end - graph }, top + (line - tall) / 2, tall, g));
                 }
-                if value.is_some_and(|v| v >= FULL) { hot.push(r); }
+                if let Some(t) = &item.text {
+                    let left = from + if graph > 0 { graph + px(LABEL) } else { 0 };
+                    put(&t.value, RECT { left, ..r }, if t.right { DT_RIGHT } else { DT_LEFT });
+                    if t.full { hot.push(RECT { left, ..r }); }
+                }
             }
-            x += wide + BETWEEN * s.dpi / 96;
+            x = end + px(BETWEEN);
         }
         GdiFlush();
         SelectObject(c.dc, old);
@@ -209,14 +238,18 @@ fn text(c: &mut Canvas, s: &Scene, mut x: i32) {
         let full = hot.iter().any(|r| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y));
         *p = ink(if full { HOT } else { s.ink }, (*p >> 8 & 255) as f32 / 255.0);
     }
+    graphs
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sensors::Text;
 
-    fn scene(bars: &[u8], texts: &[&str], value: u8, dpi: i32) -> Scene {
-        let reading = Reading { bars: bars.into(), texts: texts.iter().map(|&t| (t.into(), Some(value))).collect() };
+    fn scene(bars: &[u8], texts: &[&str], full: bool, dpi: i32) -> Scene {
+        let text = || Text { value: "96%".into(), room: "99%", right: true, full };
+        let items: Vec<Item> = texts.iter().map(|&t| Item { label: t.into(), graph: None, text: Some(text()) }).collect();
+        let reading = Reading { bars: bars.into(), columns: items.chunks(2).map(<[Item]>::to_vec).collect() };
         Scene { w: width(&reading, dpi), reading, h: 48 * dpi / 96, dpi, ink: 0xFF_FFFF, accent: 0x00_80FF }
     }
 
@@ -229,7 +262,7 @@ mod tests {
     fn there_is_a_bar_for_each_core() {
         for dpi in [96, 144] {
             for n in [1, 6, 8, 12, 24, 64] {
-                let s = scene(&vec![100; n], &["CPU", "RAM"], 50, dpi);
+                let s = scene(&vec![100; n], &["CPU", "RAM"], false, dpi);
                 let (end, row) = (bars_width(n, dpi), (s.h / 2 * s.w) as usize);
                 let line: Vec<bool> = paint(&s).unwrap().px()[row..row + end as usize].iter().map(|&p| p == 0xFF00_80FF).collect();
                 let bars = line.iter().enumerate().filter(|&(i, &on)| on && (i == 0 || !line[i - 1])).count();
@@ -240,22 +273,46 @@ mod tests {
 
     #[test]
     fn two_texts_share_a_column() {
-        let wide = |texts: &[&str]| scene(&[], texts, 0, 96).w;
+        let wide = |texts: &[&str]| scene(&[], texts, false, 96).w;
         assert!(wide(&["CPU", "RAM"]) < wide(&["CPU", "RAM", "GPU"]));
         assert_eq!(wide(&["CPU", "RAM", "GPU", "VRAM"]), wide(&["CPU", "RAM"]) + BETWEEN + wide(&["GPU", "VRAM"]));
-        assert_eq!(scene(&[0; 6], &[], 0, 96).w, 23);
-        assert!(paint(&scene(&[], &[], 0, 96)).is_none()); // everything is off
+        assert_eq!(scene(&[0; 6], &[], false, 96).w, 23);
+        assert!(paint(&scene(&[], &[], false, 96)).is_none()); // everything is off
     }
 
     #[test]
     fn every_text_gets_drawn_and_a_full_one_stands_out() {
-        let red = |value| {
-            let s = scene(&[0; 6], &["CPU", "RAM", "GPU", "VRAM", "C:"], value, 96);
-            let mut c = paint(&s).unwrap();
-            assert!((s.w - 10..s.w).any(|x| (0..48).any(|y| c.px()[(y * s.w + x) as usize] >> 24 > 100)));
-            c.px().iter().any(|&p| p >> 24 > 200 && (p >> 16 & 255) > (p & 255) + 60)
-        };
-        assert_eq!([50, FULL - 1, FULL, 100].map(red), [false, false, true, true]);
+        for dpi in [96, 144, 192] {
+            let red = |full| {
+                let s = scene(&[0; 6], &["CPU", "RAM", "GPU", "VRAM", "C:"], full, dpi);
+                let mut c = paint(&s).unwrap();
+                assert!((s.w - 10..s.w).any(|x| (0..s.h).any(|y| c.px()[(y * s.w + x) as usize] >> 24 > 100)));
+                c.px().iter().any(|&p| p >> 24 > 200 && (p >> 16 & 255) > (p & 255) + 60)
+            };
+            assert_eq!([red(false), red(true)], [false, true]);
+        }
+    }
+
+    #[test]
+    fn a_graph_takes_the_place_of_a_text_or_stands_beside_it() {
+        for dpi in [96, 144] {
+            let with = |graph: Option<sensors::Graph>, text: bool| {
+                let mut s = scene(&[], &["C:"], false, dpi);
+                let item = &mut s.reading.columns[0][0];
+                item.graph = graph;
+                if !text { item.text = None; }
+                s.w = width(&s.reading, dpi);
+                s
+            };
+            let six = Some([100, 0, 100, 0, 100, 100]);
+            let (text, graph, both) = (with(None, true), with(six, false), with(six, true));
+            assert_eq!(both.w - text.w, bars_width(SAMPLES, dpi) + LABEL * dpi / 96);
+            assert!(graph.w < both.w);
+            let mut c = paint(&graph).unwrap();
+            let row = (graph.h / 2 * graph.w) as usize;
+            let line = &c.px()[row..row + graph.w as usize];
+            assert!(line.contains(&0xFF00_80FF) && line.contains(&(0xFF00_0000 | HOT))); // the newest one is full
+        }
     }
 
     #[test]

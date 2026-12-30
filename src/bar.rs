@@ -8,7 +8,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
-const AIR: i32 = 14; // logical pixels from the meter to its neighbour
+const AIR: i32 = 10; // logical pixels from the meter to its neighbour
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Area {
@@ -112,10 +112,10 @@ mod tests {
 
     #[test]
     fn stands_beside_what_is_at_the_end_of_the_bar() {
-        assert_eq!(at(-100, "", &[]), -214);
-        assert_eq!(at(-100, "offset = 50", &[]), -264);
-        assert_eq!(at(-1920, "side = left\noffset = 6", &[]), -1900);
-        assert_eq!(at(-1880, "side = left", &[]), -1866); // after a button there
+        assert_eq!(at(-100, "", &[]), -210);
+        assert_eq!(at(-100, "offset = 50", &[]), -260);
+        assert_eq!(at(-1920, "side = left\noffset = 6", &[]), -1904);
+        assert_eq!(at(-1880, "side = left", &[]), -1870); // after a button there
         assert_eq!(at(-100, "offset = 2000", &[]), -1920); // never past the bar
         assert_eq!(at(-1880, "side = left\noffset = 2000", &[]), -100);
     }
@@ -123,8 +123,8 @@ mod tests {
     #[test]
     fn makes_room_for_the_other_widgets() {
         let (song, text) = (Area { x: -300, w: 190, ..BAR }, Area { x: -700, w: 390, ..BAR });
-        assert_eq!(at(-100, "", &[text, song]), -814);
-        assert_eq!(at(-100, "", &[text]), -214); // it is not in the way
-        assert_eq!(at(-1920, "side = left", &[Area { x: -1920, w: 300, ..BAR }]), -1606);
+        assert_eq!(at(-100, "", &[text, song]), -810);
+        assert_eq!(at(-100, "", &[text]), -210); // it is not in the way
+        assert_eq!(at(-1920, "side = left", &[Area { x: -1920, w: 300, ..BAR }]), -1610);
     }
 }

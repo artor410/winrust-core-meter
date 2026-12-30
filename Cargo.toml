@@ -3,7 +3,7 @@ name = "core-meter"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.95"
-description = "CPU cores, RAM, GPU, VRAM and disk load on the WinRust taskbar"
+description = "CPU cores, RAM, GPU, VRAM, disk and network load on the WinRust taskbar"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -14,6 +14,8 @@ features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

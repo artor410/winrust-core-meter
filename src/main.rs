@@ -1,4 +1,4 @@
-//! Core Meter: the load of the processor's cores, RAM, graphics card and disk on the WinRust taskbar. Its windows are its own, over the bar.
+//! Core Meter: the load of the processor's cores, RAM, graphics card, disk and network on the WinRust taskbar. Its windows are its own, over the bar.
 //!   core-meter.exe                     runs (a second one ends at once)
 //!   core-meter.exe --autostart on|off  starts with Windows, or no longer
 //!   core-meter.exe --quit              ends the one that runs
@@ -10,6 +10,7 @@ mod disk;
 mod draw;
 mod gpu;
 mod menu;
+mod net;
 mod sensors;
 mod settings;
 mod tray;
