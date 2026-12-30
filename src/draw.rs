@@ -7,7 +7,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows_sys::w;
 
-const TALL: i32 = 28; // logical pixels, scaled with the bar
+const TALL: i32 = 18; // logical pixels, scaled with the bar. The bars are as big as those of WinRust's own CPU meter
 const BETWEEN: i32 = 9; // from the bars to the texts, and from column to column
 const TRACK: f32 = 0.2; // how much of the part above the load shows
 const FULL: u8 = 95; // percent: from here on a value has another colour
@@ -54,11 +54,20 @@ impl Canvas {
         }
     }
 
-    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, seen: f32) {
+    /// A bar with round ends: `track` all over it, and `color` from the bottom up to `high`.
+    fn bar(&mut self, r: Area, high: i32, color: u32, track: u32) {
         let (cw, ch) = (self.w, self.h);
         let px = self.px();
-        for y in y.max(0)..(y + h).min(ch) {
-            for x in x.max(0)..(x + w).min(cw) { px[(y * cw + x) as usize] = ink(color, seen); }
+        for y in r.y.max(0)..(r.y + r.h).min(ch) {
+            let (top, bottom) = (y - r.y, r.y + r.h - 1 - y);
+            for x in r.x.max(0)..(r.x + r.w).min(cw) {
+                let side = (x - r.x).min(r.x + r.w - 1 - x);
+                let round = |end: i32| if r.w > 2 && side + end < r.w / 3 { 0.7 } else { 1.0 };
+                let filled = bottom < high;
+                // the load has a round top of its own
+                let end = if filled { (high - 1 - bottom).min(bottom) } else { top };
+                px[(y * cw + x) as usize] = if filled { ink(color, round(end)) } else { ink(track, TRACK * round(end)) };
+            }
         }
     }
 
@@ -87,7 +96,7 @@ fn ink(color: u32, seen: f32) -> u32 {
 
 /// How wide a bar is and how far the next one begins, in logical pixels: many cores get thin ones.
 fn pitch(cores: usize) -> (i32, i32) {
-    match cores { 0..=8 => (5, 8), 9..=16 => (3, 5), 17..=32 => (2, 3), _ => (1, 2) }
+    match cores { 0..=16 => (3, 4), 17..=32 => (2, 3), _ => (1, 2) }
 }
 
 /// The filled part of a bar. A sleeping core still shows a little, so that the bars can be counted.
@@ -165,8 +174,7 @@ pub fn paint(s: &Scene) -> Option<Canvas> {
     let top = (s.h - tall) / 2;
     for (i, &load) in s.reading.bars.iter().enumerate() {
         let (x, high) = (i as i32 * px(step), height(load, tall, px(2)));
-        c.fill(x, top, px(wide), tall - high, s.ink, TRACK);
-        c.fill(x, top + tall - high, px(wide), high, s.accent, 1.0);
+        c.bar(Area { x, y: top, w: px(wide), h: tall }, high, s.accent, s.ink);
     }
     Some(c)
 }
@@ -214,7 +222,7 @@ mod tests {
 
     #[test]
     fn a_bar_is_as_high_as_the_load() {
-        assert_eq!([0, 5, 50, 100, 255].map(|l| height(l, 28, 2)), [2, 2, 14, 28, 28]);
+        assert_eq!([0, 5, 50, 100, 255].map(|l| height(l, 18, 2)), [2, 2, 9, 18, 18]);
     }
 
     #[test]
@@ -235,7 +243,7 @@ mod tests {
         let wide = |texts: &[&str]| scene(&[], texts, 0, 96).w;
         assert!(wide(&["CPU", "RAM"]) < wide(&["CPU", "RAM", "GPU"]));
         assert_eq!(wide(&["CPU", "RAM", "GPU", "VRAM"]), wide(&["CPU", "RAM"]) + BETWEEN + wide(&["GPU", "VRAM"]));
-        assert_eq!(scene(&[0; 6], &[], 0, 96).w, 45);
+        assert_eq!(scene(&[0; 6], &[], 0, 96).w, 23);
         assert!(paint(&scene(&[], &[], 0, 96)).is_none()); // everything is off
     }
 
