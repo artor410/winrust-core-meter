@@ -22,8 +22,11 @@ gpu = off
 vram = off
 disk = off
 
-# the network speed, down and up: on or off
+# the network speed, up and down: on or off
 net = off
+
+# the unit of the network speed: bytes (K and M are kilobytes and megabytes a second) or bits (kilobits and megabits)
+unit = bytes
 
 # the graph of cpu. each: a bar for each physical core, one: a single one for the whole processor
 # auto: each, but one with more than 16 cores
@@ -34,9 +37,6 @@ card = 1
 
 # the drive for disk: how busy the disk is that this drive is on
 drive = C
-
-# its unit: bytes (K and M are kilobytes and megabytes a second) or bits (kilobits and megabits)
-unit = bytes
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -102,7 +102,7 @@ impl Sensors {
     fn network(&mut self, set: &Settings) -> Vec<Item> {
         let (down, up) = self.net.get_or_insert_with(Net::new).sample();
         let unit = if set.bits { 8 } else { 1 };
-        [("\u{2193}", down), ("\u{2191}", up)].map(|(label, n)| Item { label: label.into(), graph: None, text: Some(Text::speed(n * unit)), full: false }).into()
+        [("\u{2191}", up), ("\u{2193}", down)].map(|(label, n)| Item { label: label.into(), graph: None, text: Some(Text::speed(n * unit)), full: false }).into()
     }
 }
 
@@ -143,7 +143,7 @@ mod tests {
         assert!(names(&first) == ["RAM"] && !first.bars.is_empty());
         assert!(s.disk.is_none() && s.gpu.is_none() && s.net.is_none());
         let all = s.sample(&Settings::parse("cpu = both\ngpu = text\nvram = graph\ndisk = both\nnet = on"));
-        assert_eq!(names(&all), ["CPU", "RAM", "GPU", "VRAM", "C:", "\u{2193}", "\u{2191}"]);
+        assert_eq!(names(&all), ["CPU", "RAM", "GPU", "VRAM", "C:", "\u{2191}", "\u{2193}"]);
         let how: Vec<_> = all.columns.iter().flatten().map(|i| (i.graph.is_some(), i.text.is_some())).collect();
         assert_eq!(how, [(false, true), (false, true), (false, true), (true, false), (true, true), (false, true), (false, true)]);
         let gone = s.sample(&Settings::parse("cpu = text\nram = off\ndisk = text\ndrive = ?\ngpu = text\ncard = 99"));
