@@ -90,7 +90,13 @@ fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char
         set(t("A bar for each core", "Uma barra por núcleo"), s.cores == Cores::Each, "cores", "each"),
         set(t("Simple: one bar", "Simplificado: uma barra"), s.cores == Cores::One, "cores", "one"),
     ];
-    let units = vec![set("MB/s", !s.bits, "unit", "bytes"), set("Mb/s", s.bits, "unit", "bits")];
+    let network = vec![
+        set(t("Off", "Desligado"), !s.net, "net", "off"),
+        set(t("On", "Ligado"), s.net, "net", "on"),
+        Row::Line,
+        set("MB/s", !s.bits, "unit", "bytes"),
+        set("Mb/s", s.bits, "unit", "bits"),
+    ];
     let card = |(i, name): (usize, &String)| set(format!("{}: {name}", i + 1), s.card == i + 1, "card", (i + 1).to_string());
     let choice = || if cards.len() > 1 { cards.iter().enumerate().map(card).collect() } else { vec![] };
     let drive = |&(c, n): &(char, Option<u32>)| {
@@ -104,7 +110,7 @@ fn rows(s: &Settings, pt: bool, others: usize, cards: &[String], drives: &[(char
         Row::Sub("GPU", with("gpu", s.gpu, choice())),
         Row::Sub("VRAM", with("vram", s.vram, choice())),
         Row::Sub(t("Disk", "Disco"), with("disk", s.disk, disks)),
-        Row::Sub(t("Network", "Rede"), with("net", s.net, units)),
+        Row::Sub(t("Network", "Rede"), network),
         Row::Sub(t("Show all as", "Mostrar tudo como"), vec![
             Row::Pick(t("Graph", "Gráfico").into(), false, Act::Every("graph")),
             Row::Pick(t("Text", "Texto").into(), false, Act::Every("text")),

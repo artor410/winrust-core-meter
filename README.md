@@ -16,9 +16,9 @@ WinRust has CPU, RAM, GPU, VRAM and network widgets of its own. Core Meter is fo
 
 Right-click the meter and pick:
 
-- **CPU, RAM, GPU, VRAM, Disk, Network**: each one off, as a graph, as text, or both. *Show all as* changes all that are on at once.
-- The graph of the CPU has a bar for each physical core, or a single one (*Simple*). *Automatic* uses one bar when there are more than 16 cores. The other graphs show the last six seconds.
-- **GPU** and **VRAM** let you choose the card, **Disk** the drive, if there is more than one. **Network** is in MB/s or Mb/s (`1.4M` is 1.4 of them, `34K` a thousandth).
+- **CPU, RAM, GPU, VRAM, Disk**: each one off, as a graph, as text, or both. *Show all as* changes all that are on at once.
+- The graph of the CPU has a bar for each physical core, or a single one (*Simple*). *Automatic* uses one bar when there are more than 16 cores. The other graphs are one bar that fills up.
+- **GPU** and **VRAM** let you choose the card, **Disk** the drive, if there is more than one. **Network** is text only, in MB/s or Mb/s (`1.4M` is 1.4 of them, `34K` a thousandth).
 - **Monitor**: the primary one, the others, all, or a certain one.
 - **Position**: beside the tray or at the left end of the bar.
 - **Start with Windows**.
@@ -42,9 +42,8 @@ The program is not signed, so SmartScreen may ask about it the first time.
 - It needs a WinRust bar that lies along the top or the bottom from end to end. On a side bar or a dock it stays hidden.
 - A core shows the load of its busier thread: with one thread at 100% the core has little left to give, and an average would say it is half free.
 - CPU is the share of time the processor was not idle. Task Manager also counts the clock speed, so its number can be higher.
-- A load of 95% or more changes its colour.
+- A load of 95% or more changes its colour, but not that of the GPU: in a game it is meant to be busy.
 - GPU is the busiest engine of the card. Disk is the active time of the physical disk the drive is on.
-- The graph of the network has no fixed top: it is scaled to the fastest of the last six seconds.
 - Network counts real adapters only, so traffic through a VPN is not counted twice.
 - It asks for no administrator rights, sends nothing anywhere, and only looks at the bar: nothing of WinRust is changed.
 - About 250 KB, 3 MB of private memory, and about 0.1% of a Ryzen 5 5600 with everything on.

@@ -1,4 +1,4 @@
-//! Reads what the settings ask for, and nothing else, and makes the bars, graphs and texts of the meter out of it.
+//! Reads what the settings ask for, and nothing else, and makes the bars and texts of the meter out of it.
 use crate::cpu::{self, Meter};
 use crate::disk::Disk;
 use crate::gpu::Gpu;
@@ -7,11 +7,6 @@ use crate::settings::{Cores, Settings, Show};
 
 const FULL: u8 = 95; // percent: from here on a value stands out
 const MANY: usize = 16; // cores: with more, `auto` shows one bar for all
-const QUIET: u64 = 200_000; // bytes a second: the graph of a slower network stays low
-pub const SAMPLES: usize = 6; // in a graph, as in WinRust's own CPU meter
-
-/// The last loads in percent, the newest one at the end.
-pub type Graph = [u8; SAMPLES];
 
 /// What the meter shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,8 +18,9 @@ pub struct Reading {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub label: String,
-    pub graph: Option<Graph>,
+    pub graph: Option<u8>, // one bar
     pub text: Option<Text>,
+    pub full: bool, // it stands out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,7 +28,6 @@ pub struct Text {
     pub value: String,
     pub room: &'static str, // the widest value there can be: the meter changes its width only with the settings
     pub right: bool, // where in its room it stands
-    pub full: bool,
 }
 
 impl Text {
@@ -40,21 +35,26 @@ impl Text {
     fn percent(value: Option<u8>) -> Text {
         // 100 stands out by itself and does without the sign, else every value would need the room for it
         let text = value.map_or("\u{2013}".into(), |v| if v >= 100 { "100".into() } else { format!("{v}%") });
-        Text { value: text, room: "99%", right: true, full: is_full(value) }
+        Text { value: text, room: "99%", right: true }
     }
 
     fn speed(n: u64) -> Text {
-        Text { value: net::short(n), room: "888K", right: false, full: false }
+        Text { value: net::short(n), room: "888K", right: false }
     }
 }
 
-fn is_full(value: Option<u8>) -> bool {
-    value.is_some_and(|v| v >= FULL)
+/// Whether a load is one to notice. A busy graphics card is not: in a game it is meant to be.
+fn is_full(label: &str, value: Option<u8>) -> bool {
+    label != "GPU" && value.is_some_and(|v| v >= FULL)
 }
 
-/// Whether the newest sample of a graph stands out.
-pub fn ends_full(g: &Graph) -> bool {
-    is_full(g.last().copied())
+fn item(label: &str, show: Show, value: Option<u8>) -> Option<Item> {
+    show.is_on().then(|| Item {
+        label: label.into(),
+        graph: show.graph().then_some(value.unwrap_or(0)),
+        text: show.text().then(|| Text::percent(value)),
+        full: is_full(label, value),
+    })
 }
 
 pub struct Sensors {
@@ -63,13 +63,11 @@ pub struct Sensors {
     gpu: Option<(usize, Gpu)>, // its number in the settings
     net: Option<Net>,
     retry: u32, // so many samples to wait before looking again for something that is not there
-    loads: [Graph; 4], // RAM, GPU, VRAM, disk
-    speeds: [[u64; SAMPLES]; 2], // down and up
 }
 
 impl Sensors {
     pub fn new() -> Sensors {
-        Sensors { cpu: Meter::new(), disk: None, gpu: None, net: None, retry: 0, loads: Default::default(), speeds: Default::default() }
+        Sensors { cpu: Meter::new(), disk: None, gpu: None, net: None, retry: 0 }
     }
 
     /// The load since the last call.
@@ -94,41 +92,18 @@ impl Sensors {
         let drive = format!("{}:", set.drive);
         let values = [(set.ram, "RAM", Some(cpu::memory())), (set.gpu, "GPU", gpu), (set.vram, "VRAM", vram), (set.disk, &drive, disk)];
         let mut items = vec![];
-        if set.cpu.text() { items.push(Item { label: "CPU".into(), graph: None, text: Some(Text::percent(Some(cpu.cpu))) }); }
-        for ((show, label, value), graph) in values.into_iter().zip(&mut self.loads) {
-            push(graph, value.unwrap_or(0));
-            items.extend(item(label, show, *graph, || Text::percent(value)));
-        }
+        if set.cpu.text() { items.push(Item { label: "CPU".into(), graph: None, text: Some(Text::percent(Some(cpu.cpu))), full: is_full("CPU", Some(cpu.cpu)) }); }
+        items.extend(values.into_iter().filter_map(|(show, label, value)| item(label, show, value)));
         let mut columns: Vec<Vec<Item>> = items.chunks(2).map(<[Item]>::to_vec).collect();
-        if set.net.is_on() { columns.push(self.network(set)); } else { self.net = None; }
+        if set.net { columns.push(self.network(set)); } else { self.net = None; }
         Reading { bars: if set.cpu.graph() { bars(set.cores, cpu.cores, cpu.cpu) } else { vec![] }, columns }
     }
 
     fn network(&mut self, set: &Settings) -> Vec<Item> {
         let (down, up) = self.net.get_or_insert_with(Net::new).sample();
         let unit = if set.bits { 8 } else { 1 };
-        let one = |(label, now, last): (&str, u64, &mut [u64; SAMPLES])| {
-            push(last, now);
-            item(label, set.net, scaled(last), || Text::speed(now * unit))
-        };
-        let [downs, ups] = &mut self.speeds;
-        [("\u{2193}", down, downs), ("\u{2191}", up, ups)].into_iter().filter_map(one).collect()
+        [("\u{2193}", down), ("\u{2191}", up)].map(|(label, n)| Item { label: label.into(), graph: None, text: Some(Text::speed(n * unit)), full: false }).into()
     }
-}
-
-fn push<T: Copy>(all: &mut [T; SAMPLES], new: T) {
-    all.rotate_left(1);
-    all[SAMPLES - 1] = new;
-}
-
-fn item(label: &str, show: Show, graph: Graph, text: impl Fn() -> Text) -> Option<Item> {
-    show.is_on().then(|| Item { label: label.into(), graph: show.graph().then_some(graph), text: show.text().then(text) })
-}
-
-/// A network has no 100 %: the fastest of the last seconds is almost the whole height, so that it never looks like an alarm.
-fn scaled(speeds: &[u64; SAMPLES]) -> Graph {
-    let top = speeds.iter().copied().max().unwrap_or(0).max(QUIET);
-    speeds.map(|s| (s as f64 / top as f64 * 90.0) as u8)
 }
 
 fn bars(how: Cores, cores: Vec<u8>, all: u8) -> Vec<u8> {
@@ -154,20 +129,10 @@ mod tests {
 
     #[test]
     fn a_full_value_stands_out_and_needs_no_more_room() {
-        let show = |v| (Text::percent(v).value, Text::percent(v).full);
+        let show = |v| { let i = item("RAM", Show::Text, v).unwrap(); (i.text.unwrap().value, i.full) };
         assert_eq!([Some(7), Some(94), Some(95), Some(100), None].map(show),
             [("7%", false), ("94%", false), ("95%", true), ("100", true), ("\u{2013}", false)].map(|(t, f)| (t.to_string(), f)));
-    }
-
-    #[test]
-    fn the_graph_of_the_network_grows_with_its_speed() {
-        assert_eq!(scaled(&[0, 0, 0, 0, 0, 20_000]), [0, 0, 0, 0, 0, 9]); // a little noise stays low
-        let fast = scaled(&[0, 0, 1_000_000, 5_000_000, 10_000_000, 5_000_000]);
-        assert_eq!(fast, [0, 0, 9, 45, 90, 45]);
-        assert!(!ends_full(&fast) && ends_full(&[0, 0, 0, 0, 0, 95]));
-        let mut g = [1, 2, 3, 4, 5, 6];
-        push(&mut g, 7);
-        assert_eq!(g, [2, 3, 4, 5, 6, 7]);
+        assert!(!item("GPU", Show::Both, Some(100)).unwrap().full && item("VRAM", Show::Both, Some(100)).unwrap().full);
     }
 
     #[test]
@@ -177,10 +142,10 @@ mod tests {
         let first = s.sample(&Settings::parse(""));
         assert!(names(&first) == ["RAM"] && !first.bars.is_empty());
         assert!(s.disk.is_none() && s.gpu.is_none() && s.net.is_none());
-        let all = s.sample(&Settings::parse("cpu = both\ngpu = text\nvram = graph\ndisk = both\nnet = graph"));
+        let all = s.sample(&Settings::parse("cpu = both\ngpu = text\nvram = graph\ndisk = both\nnet = on"));
         assert_eq!(names(&all), ["CPU", "RAM", "GPU", "VRAM", "C:", "\u{2193}", "\u{2191}"]);
         let how: Vec<_> = all.columns.iter().flatten().map(|i| (i.graph.is_some(), i.text.is_some())).collect();
-        assert_eq!(how, [(false, true), (false, true), (false, true), (true, false), (true, true), (true, false), (true, false)]);
+        assert_eq!(how, [(false, true), (false, true), (false, true), (true, false), (true, true), (false, true), (false, true)]);
         let gone = s.sample(&Settings::parse("cpu = text\nram = off\ndisk = text\ndrive = ?\ngpu = text\ncard = 99"));
         assert!(gone.bars.is_empty() && gone.columns[0][1].text == Some(Text::percent(None)));
         s.sample(&Settings::parse(""));

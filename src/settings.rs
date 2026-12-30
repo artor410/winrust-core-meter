@@ -15,12 +15,14 @@ side = right
 offset = 0
 
 # what it shows, and how: off, graph, text or both
-# The graph of cpu has a bar for each core, the others show the last six seconds.
+# The graph of cpu has a bar for each core, the others are one bar that fills up.
 cpu = graph
 ram = text
 gpu = off
 vram = off
 disk = off
+
+# the network speed, down and up: on or off
 net = off
 
 # the graph of cpu. each: a bar for each physical core, one: a single one for the whole processor
@@ -33,7 +35,7 @@ card = 1
 # the drive for disk: how busy the disk is that this drive is on
 drive = C
 
-# the network speed in bytes (K and M are kilobytes and megabytes a second) or bits (kilobits and megabits)
+# its unit: bytes (K and M are kilobytes and megabytes a second) or bits (kilobits and megabits)
 unit = bytes
 ";
 
@@ -89,7 +91,7 @@ pub struct Settings {
     pub gpu: Show,
     pub vram: Show,
     pub disk: Show,
-    pub net: Show,
+    pub net: bool,
     pub bits: bool, // the network speed
     pub card: usize,
     pub drive: char,
@@ -113,7 +115,7 @@ impl Settings {
             gpu: show("gpu", Show::Off),
             vram: show("vram", Show::Off),
             disk: show("disk", Show::Off),
-            net: show("net", Show::Off),
+            net: value("net") == "on",
             bits: value("unit") == "bits",
             card: value("card").parse().ok().filter(|&n| n > 0).unwrap_or(1),
             drive: value("drive").chars().next().filter(char::is_ascii_alphabetic).map_or('C', |c| c.to_ascii_uppercase()),
@@ -124,9 +126,9 @@ impl Settings {
         Settings::parse(&file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
     }
 
-    /// The values there are, by their names in the file.
-    pub fn values(&self) -> [(&'static str, Show); 6] {
-        [("cpu", self.cpu), ("ram", self.ram), ("gpu", self.gpu), ("vram", self.vram), ("disk", self.disk), ("net", self.net)]
+    /// The values that have a graph, by their names in the file.
+    pub fn values(&self) -> [(&'static str, Show); 5] {
+        [("cpu", self.cpu), ("ram", self.ram), ("gpu", self.gpu), ("vram", self.vram), ("disk", self.disk)]
     }
 
     /// Whether bar `i` of `bars` gets the meter (0 is the main one). With no other monitor "others" is the main one: else the meter,
@@ -185,7 +187,8 @@ mod tests {
     fn defaults_stand_in_for_what_is_missing_or_wrong() {
         let default = Settings::parse("");
         assert!(default.monitors == Monitors::Others && default.cores == Cores::Auto && !default.left && default.offset == 0);
-        assert_eq!([default.cpu, default.ram, default.gpu, default.vram, default.disk, default.net], [Show::Graph, Show::Text, Show::Off, Show::Off, Show::Off, Show::Off]);
+        assert_eq!([default.cpu, default.ram, default.gpu, default.vram, default.disk], [Show::Graph, Show::Text, Show::Off, Show::Off, Show::Off]);
+        assert!(!default.net && Settings::parse("net = on").net);
         assert_eq!((default.card, default.drive), (1, 'C'));
         for text in [DEFAULT, "monitors = 0\nside\noffset = far\ncpu = ?\ngpu = ?\ncard = 0\ndrive = 7\ncores = 9"] { assert_eq!(Settings::parse(text), default); }
         let s = Settings::parse("Monitors=ALL\r\nside = left\r\noffset = 9999\r\nram = off\r\nGPU = Both\r\nunit = bits\r\ncard = 2\r\ndrive = d:");
